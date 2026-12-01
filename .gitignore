@@ -1,0 +1,19 @@
+# Python / Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Dataset & raw archives
+aclImdb/
+aclImdb_v1.tar.gz
+*.tar.gz
+
+# Model checkpoints
+*.pt
+*.pth
+
+# OS files
+.DS_Store
+Thumbs.db
