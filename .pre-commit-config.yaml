@@ -1,0 +1,18 @@
+# Verified tool versions: pre-commit 4.7.0, ruff 0.17.7
+# Install: pip install pre-commit==4.7.0 && pre-commit install
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: check-notebook-stripped
+        name: Ensure notebook outputs and execution counts are stripped
+        entry: python -c "import json,sys; nb=json.load(open('SentimentScope_starter.ipynb',encoding='utf-8')); bad=[i for i,c in enumerate(nb['cells']) if c['cell_type']=='code' and (c.get('outputs') or c.get('execution_count') is not None)]; sys.exit(1 if bad else 0)"
+        language: system
+        files: \.ipynb$
+        pass_filenames: false

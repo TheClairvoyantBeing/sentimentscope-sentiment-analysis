@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate notebook JSON, stripped outputs, and safe torch.load
+        run: |
+          python - <<'EOF'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          nb_path = Path("SentimentScope_starter.ipynb")
+          raw = nb_path.read_text(encoding="utf-8")
+          nb = json.loads(raw)
+
+          errors = []
+          code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
+          for i, cell in enumerate(code_cells):
+              if cell.get("outputs"):
+                  errors.append(f"code cell {i} has non-empty outputs")
+              if cell.get("execution_count") is not None:
+                  errors.append(f"code cell {i} has non-null execution_count")
+
+          if re.search(r"([A-Za-z]:[\\/]+Users[\\/]+|/Users/)", raw, re.IGNORECASE):
+              errors.append("OS user path detected in notebook")
+
+          for m in re.finditer(r"torch\.load\(([^)]*)\)", raw):
+              if "weights_only=True" not in m.group(1):
+                  errors.append(f"torch.load missing weights_only=True: {m.group(0)}")
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"OK: {len(code_cells)} code cells valid, stripped, and safe.")
+          EOF
+
+      - name: Install and run ruff (if Python source files exist)
+        run: |
+          python -m pip install --disable-pip-version-check ruff==0.17.7
+          if git ls-files '*.py' | grep -q .; then
+            ruff check .
+          else
+            echo "No standalone .py files present; skipping ruff check."
+          fi
