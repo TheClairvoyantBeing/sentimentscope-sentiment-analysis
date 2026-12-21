@@ -46,7 +46,33 @@ Sample unseen inference outputs from that run:
 - `[Positive | 99.76%]` *"An absolute masterpiece! The performances were deeply moving and the cinematography was breathtaking."*
 - `[Negative | 99.87%]` *"Complete waste of time. The plot made no sense and the dialogue felt painfully robotic."*
 
-*Note: Notebook outputs and execution counts are stripped in version control and enforced by CI.*
+*Note: Notebook outputs and execution counts are stripped in version control and enforced by CI. A reusable extracted module lives at `src/sentimentscope/classifier.py` (`BertSentimentClassifier`, replacing the starter `DemoGPT` naming) with offline unit tests in `tests/test_classifier.py`.*
+
+## Baseline Comparison & Error Analysis (`SS-06`)
+
+To contextualize fine-tuned `bert-base-uncased` performance (`91.57%` test accuracy), use a fast lexical baseline before promoting any checkpoint:
+
+| Model | Representation | Test Accuracy | Precision / Recall / F1 | Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| **TF-IDF + LogisticRegression** *(baseline recipe)* | Bigram TF-IDF (`max_features=20,000`) | *Run locally on IMDB split* | *Record macro/binary F1* | Fast CPU benchmark (`<10s`); establishes lexical lower bound |
+| **`bert-base-uncased` fine-tuned** *(recorded)* | Subword WordPiece (`MAX_LENGTH=256`) | **`91.57%`** | *Pending confusion-matrix rerun* | 2 epochs, `AdamW` (`lr=2e-5`), pad-masked mean pooling |
+
+### Recommended Error-Analysis Checklist (GPU Re-run)
+- Log a `2x2` confusion matrix (TP / FP / TN / FN) alongside precision, recall, F1, and ROC-AUC on the full test split.
+- Inspect 5+ misclassified reviews across typical failure modes:
+  1. **Tail-truncation bias:** IMDB reviews exceeding `MAX_LENGTH=256` tokens lose concluding verdict sentences.
+  2. **Sarcasm / negation reversals:** Mixed-sentiment reviews (e.g., praising acting while panicking over pacing/ending).
+  3. **Domain slang / neutral-leaning reviews:** Borderline ratings (`4/10` or `7/10`) mapped to hard binary labels.
+- Pin random seeds (`torch.manual_seed`, `np.random.seed`) before re-running the baseline vs. BERT comparison.
+
+## Package & Test Verification
+
+```bash
+uv lock --check                 # verify reproducible lockfile
+python -m unittest discover -s tests -v
+```
+
+`src/sentimentscope/classifier.py` exposes `BertSentimentClassifier`, `SentimentPredictor` (`weights_only=True`), `validate_classifier_config`, and `build_prediction_record`.
 
 ## Reproducible Setup & Run
 
