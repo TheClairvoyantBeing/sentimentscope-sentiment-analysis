@@ -65,14 +65,25 @@ To contextualize fine-tuned `bert-base-uncased` performance (`91.57%` test accur
   3. **Domain slang / neutral-leaning reviews:** Borderline ratings (`4/10` or `7/10`) mapped to hard binary labels.
 - Pin random seeds (`torch.manual_seed`, `np.random.seed`) before re-running the baseline vs. BERT comparison.
 
-## Package & Test Verification
+## Package, Baseline & Test Verification
 
 ```bash
 uv lock --check                 # verify reproducible lockfile
 python -m unittest discover -s tests -v
+python -c "import sys; sys.path.insert(0, 'src'); from sentimentscope import run_baseline_benchmark; import json; print(json.dumps(run_baseline_benchmark(), indent=2))"
 ```
 
-`src/sentimentscope/classifier.py` exposes `BertSentimentClassifier`, `SentimentPredictor` (`weights_only=True`), `validate_classifier_config`, and `build_prediction_record`.
+`src/sentimentscope/classifier.py` exposes `BertSentimentClassifier` (explicit `nn.Module` composition with lazy `torch` imports), `SentimentPredictor` (`weights_only=True`, empty/non-string guards, tensor-rank and finite-probability checks), `validate_classifier_config`, and `build_prediction_record`.
+
+`src/sentimentscope/baseline.py` provides:
+- `TfidfLogisticBaseline` (pure-stdlib bigram TF-IDF + L2-regularized LogisticRegression for fast offline CI)
+- `compute_classification_metrics` (Accuracy, Precision, Recall, F1, confusion counts, `latency_ms_per_sample`)
+- `evaluate_error_buckets` (breaks down metrics by `le_256` vs `gt_256` tokens and `negation` vs `no_negation`)
+- `run_sklearn_baseline(...)` for full IMDB splits using the optional `scikit-learn` extra:
+
+```bash
+pip install -e ".[baseline]"
+```
 
 ## Reproducible Setup & Run
 

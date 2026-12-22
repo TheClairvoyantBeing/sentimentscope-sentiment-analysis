@@ -6,7 +6,9 @@ with the accurate bidirectional encoder name ``BertSentimentClassifier``.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 DEFAULT_MODEL_CONFIG: dict[str, Any] = {
     "vocabulary_size": 30522,
@@ -53,10 +55,18 @@ def validate_classifier_config(config: Mapping[str, Any]) -> dict[str, Any]:
 
 def build_prediction_record(text: str, probs: Sequence[float]) -> dict[str, Any]:
     """Format class probabilities for a single review string."""
+    if not isinstance(text, str):
+        raise TypeError(f"Expected review text to be str, got {type(text).__name__}")
     if len(probs) != 2:
         raise ValueError(f"Expected 2 class probabilities, got {len(probs)}")
+
     neg_prob = float(probs[0])
     pos_prob = float(probs[1])
+    if not (math.isfinite(neg_prob) and math.isfinite(pos_prob)):
+        raise ValueError(f"Class probabilities must be finite, got {probs!r}")
+    if not (0.0 <= neg_prob <= 1.0 and 0.0 <= pos_prob <= 1.0):
+        raise ValueError(f"Class probabilities must be in [0.0, 1.0], got {probs!r}")
+
     pred = 1 if pos_prob >= neg_prob else 0
     return {
         "text": text,
@@ -78,54 +88,108 @@ def _require_torch() -> Any:
     return torch
 
 
-def create_bert_sentiment_classifier(
-    config: Mapping[str, Any],
-    encoder: Any | None = None,
-) -> Any:
-    """Build a ``torch.nn.Module`` wrapping a pretrained BERT encoder.
-
-    When ``encoder`` is provided (e.g., a tiny mock or custom module in unit
-    tests), no Hugging Face download occurs.
-    """
-    torch = _require_torch()
-    nn = torch.nn
-    cfg = validate_classifier_config(config)
-
-    class _Module(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            if encoder is None:
-                from transformers import AutoModel
-
-                self.encoder = AutoModel.from_pretrained(cfg["backbone"])
-            else:
-                self.encoder = encoder
-            hidden_size = self.encoder.config.hidden_size
-            self.dropout = nn.Dropout(cfg["dropout_rate"])
-            self.classification_head = nn.Linear(hidden_size, cfg["num_classes"])
-
-        def forward(self, token_ids: Any) -> Any:
-            attention_mask = (token_ids != 0).long()
-            encoder_out = self.encoder(
-                input_ids=token_ids,
-                attention_mask=attention_mask,
-            ).last_hidden_state
-            mask = attention_mask.unsqueeze(-1).float()
-            pooled = (encoder_out * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
-            return self.classification_head(self.dropout(pooled))
-
-    return _Module()
+def _normalize_texts(texts: str | Sequence[str]) -> list[str]:
+    """Validate and normalize predictor input into a list of strings."""
+    if isinstance(texts, str):
+        return [texts]
+    if isinstance(texts, (bytes, bytearray)) or not isinstance(texts, Sequence):
+        raise TypeError(f"Expected str or sequence of str, got {type(texts).__name__}")
+    normalized: list[str] = []
+    for idx, item in enumerate(texts):
+        if not isinstance(item, str):
+            raise TypeError(
+                f"Expected all items in texts to be str, got {type(item).__name__} at index {idx}"
+            )
+        normalized.append(item)
+    return normalized
 
 
 class BertSentimentClassifier:
-    """Thin public facade around ``bert-base-uncased`` with pad-masked mean pooling.
+    """Pad-masked mean-pooling classifier wrapping ``bert-base-uncased``.
 
-    Direct instantiation delegates to PyTorch's ``nn.Module`` builder so module
-    imports stay fast and testable without GPU/network access.
+    Uses explicit composition over a lazily imported ``torch.nn.Module``
+    container so importing ``sentimentscope`` stays fast and testable without
+    GPU/network access or mandatory PyTorch installation.
     """
 
-    def __new__(cls, config: Mapping[str, Any], encoder: Any | None = None) -> Any:
-        return create_bert_sentiment_classifier(config, encoder=encoder)
+    def __init__(
+        self,
+        config: Mapping[str, Any],
+        encoder: Any | None = None,
+    ) -> None:
+        torch = _require_torch()
+        self.config = validate_classifier_config(config)
+        if encoder is None:
+            from transformers import AutoModel
+
+            self.encoder: Any = AutoModel.from_pretrained(self.config["backbone"])
+        else:
+            self.encoder = encoder
+
+        hidden_size = int(self.encoder.config.hidden_size)
+        self.dropout: Any = torch.nn.Dropout(self.config["dropout_rate"])
+        self.classification_head: Any = torch.nn.Linear(
+            hidden_size,
+            self.config["num_classes"],
+        )
+        # Explicit module container preserves state_dict/to/eval compatibility.
+        self.module: Any = torch.nn.Module()
+        self.module.add_module("encoder", self.encoder)
+        self.module.add_module("dropout", self.dropout)
+        self.module.add_module("classification_head", self.classification_head)
+
+    def forward(self, token_ids: Any) -> Any:
+        """Compute class logits for rank-2 token ID tensors ``[batch, seq_len]``."""
+        if token_ids.ndim != 2:
+            raise ValueError(
+                f"Expected rank-2 token_ids [batch, seq_len], got rank {token_ids.ndim}"
+            )
+        attention_mask = (token_ids != 0).long()
+        encoder_out = self.encoder(
+            input_ids=token_ids,
+            attention_mask=attention_mask,
+        ).last_hidden_state
+        mask = attention_mask.unsqueeze(-1).float()
+        pooled = (encoder_out * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
+        return self.classification_head(self.dropout(pooled))
+
+    def __call__(self, token_ids: Any) -> Any:
+        return self.forward(token_ids)
+
+    def to(self, *args: Any, **kwargs: Any) -> BertSentimentClassifier:
+        """Move composed submodules to the requested device or dtype."""
+        self.module.to(*args, **kwargs)
+        return self
+
+    def eval(self) -> BertSentimentClassifier:
+        """Set composed submodules to evaluation mode."""
+        self.module.eval()
+        return self
+
+    def train(self, mode: bool = True) -> BertSentimentClassifier:
+        """Set composed submodules to training or evaluation mode."""
+        self.module.train(mode)
+        return self
+
+    def load_state_dict(self, state_dict: Mapping[str, Any], strict: bool = True) -> Any:
+        """Load state dictionary into composed submodules."""
+        return self.module.load_state_dict(state_dict, strict=strict)
+
+    def state_dict(self, *args: Any, **kwargs: Any) -> Any:
+        """Return state dictionary for composed submodules."""
+        return self.module.state_dict(*args, **kwargs)
+
+    def parameters(self, recurse: bool = True) -> Any:
+        """Iterate over trainable parameters of composed submodules."""
+        return self.module.parameters(recurse=recurse)
+
+
+def create_bert_sentiment_classifier(
+    config: Mapping[str, Any],
+    encoder: Any | None = None,
+) -> BertSentimentClassifier:
+    """Build a ``BertSentimentClassifier`` wrapping a pretrained BERT encoder."""
+    return BertSentimentClassifier(config, encoder=encoder)
 
 
 class SentimentPredictor:
@@ -159,21 +223,38 @@ class SentimentPredictor:
 
     def predict(self, texts: str | Sequence[str]) -> list[dict[str, Any]]:
         """Predict sentiment labels and softmax confidences for review strings."""
+        text_list = _normalize_texts(texts)
+        if not text_list:
+            return []
+
         torch = _require_torch()
-        if isinstance(texts, str):
-            texts = [texts]
         encoded = self.tokenizer(
-            list(texts),
+            text_list,
             truncation=True,
             padding="max_length",
             max_length=self.max_length,
             return_tensors="pt",
         )
         input_ids = encoded["input_ids"].to(self.device)
+        if input_ids.ndim != 2 or input_ids.shape[0] != len(text_list):
+            raise ValueError(
+                f"Expected rank-2 input_ids with batch size {len(text_list)}, "
+                f"got shape {tuple(input_ids.shape)}"
+            )
+
         with torch.no_grad():
             logits = self.model(input_ids)
+            if logits.ndim != 2 or logits.shape != (len(text_list), self.config["num_classes"]):
+                raise ValueError(
+                    "Expected logits shape "
+                    f"{(len(text_list), self.config['num_classes'])}, "
+                    f"got {tuple(logits.shape)}"
+                )
             probs = torch.softmax(logits, dim=-1)
+            if not bool(torch.isfinite(probs).all().item()):
+                raise ValueError("Predicted probabilities contain non-finite values")
+
         return [
             build_prediction_record(text, prob)
-            for text, prob in zip(texts, probs.cpu().tolist())
+            for text, prob in zip(text_list, probs.cpu().tolist(), strict=True)
         ]

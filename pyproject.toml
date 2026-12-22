@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sentimentscope-sentiment-analysis"
-version = "0.1.0"
+version = "0.2.0"
 description = "Binary IMDB sentiment classification by fine-tuning bert-base-uncased with pad-masked mean pooling."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+baseline = [
+    "scikit-learn>=1.4.0",
+]
 dev = [
+    "mypy>=1.10.0",
     "pytest>=8.0.0",
     "ruff>=0.11.0",
 ]
@@ -33,7 +37,7 @@ target-version = "py310"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82", "F401"]
+select = ["E", "F", "I", "UP", "B", "S110"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
